@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from io import BytesIO
+from pathlib import Path
 
 import requests
 from ddgs import DDGS
@@ -103,6 +104,25 @@ def _phash(img: Image.Image) -> int:
 
 def is_dup(ph: int, seen: list[int]) -> bool:
     return any(bin(ph ^ s).count("1") <= 4 for s in seen)
+
+
+def saved_phashes(imgs_root: str = "imgs") -> list[int]:
+    """Phashes of every image already saved in any shoot (cross-shoot dedupe).
+
+    Scans ``imgs/<slot>/img-*.jpg`` and returns phash ints, so re-selecting a
+    car doesn't re-pull images that appear in previous shoots.
+    """
+    out = []
+    root = Path(imgs_root)
+    if not root.is_dir():
+        return out
+    for p in root.glob("*/img-*.jpg"):
+        try:
+            img = Image.open(p); img.load()
+        except Exception:
+            continue
+        out.append(_phash(img))
+    return out
 
 
 def assess(raw: bytes) -> tuple[int, bool] | None:

@@ -139,6 +139,9 @@ def harvest(state: State) -> dict:
     with ThreadPoolExecutor(max_workers=8) as ex:
         raws = list(ex.map(ims.download, urls))
     found, seen = list(state["found"]), list(state["seen"])
+    if not seen:
+        # Cross-shoot dedupe: never re-download an image already in any shoot.
+        seen = ims.saved_phashes("imgs")
     for url, raw in zip(urls, raws):
         if not raw:
             continue

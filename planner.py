@@ -1188,10 +1188,16 @@ def _parse_json(txt: str):
 def plan_car() -> dict:
     """Ask the model for a car; re-ask while it repeats one we already shot.
 
-    There is **no random fallback**.  Only two outcomes:
+    **Repeating a car is fine; repeating an image is not.**  Car-level
+    de-duplication only kicks in while the pool still has un-shot cars; once
+    every FALLBACK_CARS car has been shot at least once, re-selection is
+    allowed.  Cross-shoot *image* duplicates are filtered separately in
+    ``harvest`` (cross-shoot phash) so we don't re-download pictures that
+    appear in earlier shoots.  There is **no random fallback**.  Only two
+    outcomes:
 
-    * the model returns a car that is not already in ``imgs/`` -> use it;
-      if it returns a used car or nonsense, the model is asked again
+    * the model returns a car -> use it;
+      if it returns nonsense, the model is asked again
       (up to 5 rounds) rather than quietly forcing a pick;
     * the API is unreachable / out of credit / returns nothing usable ->
       raise, so the run quits loudly instead of guessing.
@@ -1203,10 +1209,11 @@ def plan_car() -> dict:
     used = _used_keys()
     available = [c for c in pool if _car_key(c) not in used]
     if not available:
-        raise RuntimeError(
-            f"car pool exhausted: all {len(pool)} cars in FALLBACK_CARS already "
-            f"exist under imgs/ - add new cars before the next run"
-        )
+        # Every FALLBACK_CARS car has been shot at least once; allow repeats.
+        # Image-level cross-shoot dedupe in harvest() keeps repeated cars from
+        # re-downloading identical pictures.
+        print("  car pool exhausted - repeating cars; image-level dedupe applies")
+        available = list(pool)
 
     # Ground the model with live web context for each available car.
     snippets = []
@@ -1244,13 +1251,10 @@ def plan_car() -> dict:
             if not 1 <= i <= len(available):
                 raise ValueError(f"index {i} out of range 1-{len(available)}")
             car = available[i - 1]
-            # Belt and braces: available holds no used cars, but never trust it.
-            if _car_key(car) in used:
-                raise ValueError(f"already shot: {car['company']} {car['name']}")
             return dict(car)
         except Exception as e:  # noqa: BLE001 - bad pick: ask the model again
             print(f"  car pick rejected (round {round_no}/5): {e}; re-asking the model")
-    raise RuntimeError("model failed to name an un-shot car in 5 rounds; quitting")
+    raise RuntimeError("model failed to name a car in 5 rounds; quitting")
 
 
 def fun_fact(car: dict, tries: int = 5) -> str:
