@@ -1193,14 +1193,13 @@ def plan_car() -> dict:
     every FALLBACK_CARS car has been shot at least once, re-selection is
     allowed.  Cross-shoot *image* duplicates are filtered separately in
     ``harvest`` (cross-shoot phash) so we don't re-download pictures that
-    appear in earlier shoots.  There is **no random fallback**.  Only two
-    outcomes:
+    appear in earlier shoots.
 
-    * the model returns a car -> use it;
-      if it returns nonsense, the model is asked again
-      (up to 5 rounds) rather than quietly forcing a pick;
-    * the API is unreachable / out of credit / returns nothing usable ->
-      raise, so the run quits loudly instead of guessing.
+    **If AI is not working, the run still goes forward**: persistent model
+    failure, null content, out-of-credit, or unparseable output falls back to a
+    local pick from the pool instead of aborting.  Otherwise the model picks
+    one car; if it returns nonsense, it is re-asked (up to 5 rounds); if it
+    still fails, a local random car is used so the shoot runs.
 
     Before asking, we fetch fresh web snippets for the *available* cars so the
     model has current specs/pricing instead of relying on training memory.
@@ -1238,12 +1237,15 @@ def plan_car() -> dict:
     )
     for round_no in range(1, 6):
         try:
-            raw = _parse_json(_ask(prompt, max_tokens=300))
-        except Exception as e:  # noqa: BLE001 - model/API is down: quit
-            raise RuntimeError(
-                f"openrouter unreachable after retries ({type(e).__name__}: "
-                f"{e}); quitting instead of guessing a car"
-            ) from e
+            raw = _parse_json(_ask(prompt, max_tokens=900))
+        except Exception as e:  # noqa: BLE001 - model/API is down: go forward anyway
+            print(f"  openrouter unreachable after retries "
+                  f"({type(e).__name__}: {e}); picking a local car so the run "
+                  f"goes forward")
+            unshot = [c for c in available if _car_key(c) not in used]
+            import random
+            car = random.choice(unshot or available)
+            return dict(car)
         try:
             if not isinstance(raw, dict) or not isinstance(raw.get("i"), int):
                 raise ValueError(f"model did not reply with an int: {raw!r}")
@@ -1254,7 +1256,10 @@ def plan_car() -> dict:
             return dict(car)
         except Exception as e:  # noqa: BLE001 - bad pick: ask the model again
             print(f"  car pick rejected (round {round_no}/5): {e}; re-asking the model")
-    raise RuntimeError("model failed to name a car in 5 rounds; quitting")
+    print("model failed to name a car in 5 rounds; picking locally so the run goes forward")
+    import random
+    unshot = [c for c in available if _car_key(c) not in used]
+    return dict(random.choice(unshot or available))
 
 
 def fun_fact(car: dict, tries: int = 5) -> str:
