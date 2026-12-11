@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -54,16 +56,34 @@ KEYS = _load_keys()
 KEY = KEYS[0] if KEYS else None
 
 
-def search_web(query: str, max_results: int = 5) -> list[dict]:
-    """DuckDuckGo instant answer / web search for factual grounding.
+def search_web(query: str, max_results: int = 5, timeout: float = 4) -> list[dict]:
+    """DuckDuckGo web search for factual grounding, hard-timed out.
 
-    Returns a list of dicts with keys: title, href, body.
+    Returns a list of dicts with keys: title, href, body.  DDGS can hang
+    waiting on slow engines; run it in a daemon thread so one slow query
+    can't stall ``plan_car``.  On any error or timeout, return no hits.
     """
+    result_q: queue.Queue = queue.Queue(maxsize=1)
+
+    def _run() -> None:
+        try:
+            hits = list(DDGS(timeout=3).text(query, max_results=max_results))
+            result_q.put(("ok", hits))
+        except Exception as e:  # noqa: BLE001
+            result_q.put(("err", e))
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
     try:
-        return list(DDGS().text(query, max_results=max_results))
-    except Exception as e:  # noqa: BLE001
-        print(f"  web search failed for {query!r}: {e}")
+        status, value = result_q.get(timeout=timeout)
+    except queue.Empty:
+        print(f"  web search timed out for {query!r}; continuing without it")
         return []
+
+    if status == "err":
+        print(f"  web search failed for {query!r}: {value}")
+        return []
+    return value  # type: ignore[return-value]
 
 
 def _ask(prompt: str, max_tokens: int = 300, tries: int = 4) -> str:
@@ -94,6 +114,7 @@ def _ask(prompt: str, max_tokens: int = 300, tries: int = 4) -> str:
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0.9,
                         "max_tokens": max_tokens,
+                        "reasoning": {"enabled": False},
                     },
                     timeout=45,
                 )
@@ -1214,9 +1235,11 @@ def plan_car() -> dict:
         print("  car pool exhausted - repeating cars; image-level dedupe applies")
         available = list(pool)
 
-    # Ground the model with live web context for each available car.
+    # Ground the model with live web context for a bounded subset.  Searching
+    # every car can stall the shoot before the model is ever called; the full
+    # pool is still offered below, web snippets are optional.
     snippets = []
-    for c in available:
+    for c in available[:8]:
         label = " ".join(
             str(c.get(k) or "") for k in ("company", "name", "variant")
         ).strip()
